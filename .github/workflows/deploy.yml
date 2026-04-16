@@ -1,0 +1,52 @@
+name: Deploy NestJS to EC2
+
+# Executa o script toda vez que houver um push na branch main
+on:
+  push:
+    branches:
+      - main 
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout do código
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js v24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.14.0' 
+
+      - name: Instalar dependências
+        run: npm ci
+
+      - name: Build do projeto Nest.js
+        run: npm run build
+
+      - name: Copiar arquivos para a EC2
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          # Enviamos a pasta dist (build), os pacotes e arquivos de ambiente
+          source: "dist/,package.json,package-lock.json,prisma/"
+          target: "/home/ec2-user/app" # Substitua 'app' pelo nome da pasta do seu projeto
+
+      - name: Atualizar pacotes e reiniciar PM2
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          script: |
+            cd /home/ec2-user/app
+            # Instala apenas dependências de produção
+            npm install --omit=dev
+            npx prisma generate
+            
+            # Tenta recarregar o app se ele já existir, senão inicia um novo
+            pm2 reload api || pm2 start dist/src/main.js --name "api"
+            pm2 save

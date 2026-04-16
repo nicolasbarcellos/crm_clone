@@ -1,0 +1,355 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+enum TemplateStatus {
+  DRAFT
+  ACTIVE
+  ARCHIVED
+}
+
+enum TemplateType {
+  EMAIL
+  SMS
+}
+
+enum CampaignStatus {
+  DRAFT
+  SCHEDULED
+  RUNNING
+  SENDING
+  PAUSED
+  COMPLETED
+  FAILED
+}
+
+enum CampaignType {
+  EMAIL
+  SMS
+  PUSH
+  FLOW
+}
+
+enum SuppressionReason {
+  BOUNCE
+  COMPLAINT
+  UNSUBSCRIBE
+  BLOCKED
+  MANUAL
+}
+
+enum WebhookEventType {
+  DELIVERY
+  BOUNCE
+  COMPLAINT
+  OPEN
+  CLICK
+  UNSUBSCRIBE
+}
+
+enum QueueStatus {
+  PENDING
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+  RETRYING
+  CANCELLED
+  SUPPRESSED
+}
+
+enum CampaignFlowStatus {
+  INACTIVE
+  ACTIVE
+  ARCHIVED
+}
+
+enum FlowExecutionStatus {
+  RUNNING
+  PAUSED
+  COMPLETED
+  FAILED
+  SKIPPED
+}
+
+enum CampaignFlowAudienceMode {
+  BACKFILL
+  FORWARD_ONLY
+}
+
+model Campaign {
+  id                 String             @id @default(uuid()) @db.VarChar(36)
+  externalId         String?            @unique
+  name               String
+  type               CampaignType
+  status             CampaignStatus     @default(DRAFT)
+  recurrenceRule     String?
+  maxOccurrences     Int?
+  currentOccurrences Int                @default(0)
+  scheduledAt        DateTime?
+  startedAt          DateTime?
+  completedAt        DateTime?
+  templateId         String?
+  template           Template?          @relation(fields: [templateId], references: [id])
+  subject            String?
+  fromEmail          String?
+  fromName           String?
+  messageText        String?            @db.Text
+  metadata           Json?
+  recipientCount     Int                @default(0)
+  sentCount          Int                @default(0)
+  deliveredCount     Int                @default(0)
+  failedCount        Int                @default(0)
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+  flows              CampaignFlow[]
+  messageLogs        MessageLog[]
+  webhookEvents      WebhookEvent[]
+  messageQueues      MessageQueue[]
+  executions         FlowExecution[]
+
+  @@index([status])
+  @@index([type])
+  @@index([scheduledAt])
+}
+
+model CampaignFlow {
+  id         String             @id @default(uuid()) @db.VarChar(36)
+  campaignId String?            @db.VarChar(36)
+  campaign   Campaign?          @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  audienceId String?            @db.VarChar(36)
+  audience   Audience?          @relation(fields: [audienceId], references: [id])
+  name       String
+  status     CampaignFlowStatus @default(INACTIVE)
+  audienceMode CampaignFlowAudienceMode @default(BACKFILL)
+  rules      Json?
+  steps      Json
+  createdAt  DateTime           @default(now())
+  updatedAt  DateTime           @updatedAt
+
+  executions FlowExecution[]
+  snapshots  FlowSnapshot[]
+
+  @@index([campaignId])
+  @@index([audienceId])
+  @@index([status])
+  @@index([createdAt])
+}
+
+model FlowExecution {
+  id String @id @default(uuid()) @db.VarChar(36)
+
+  flowId String?       @db.VarChar(36)
+  flow   CampaignFlow? @relation(fields: [flowId], references: [id], onDelete: Cascade)
+
+  snapshotId String?       @db.VarChar(36)
+  snapshot   FlowSnapshot? @relation(fields: [snapshotId], references: [id], onDelete: SetNull)
+
+  campaignId String?   @db.VarChar(36)
+  campaign   Campaign? @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+
+  playerId         Int?
+  recipient        String
+  currentStepIndex Int                 @default(0)
+  status           FlowExecutionStatus @default(RUNNING)
+  contextData      Json?
+
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+  messageLogs MessageLog[]
+
+  @@index([flowId])
+  @@index([flowId, playerId])
+  @@index([snapshotId])
+  @@index([campaignId])
+  @@index([recipient])
+  @@index([status])
+  @@index([createdAt])
+  @@unique([campaignId, flowId, playerId])
+}
+
+model FlowSnapshot {
+  id            String        @id @default(uuid()) @db.VarChar(36)
+  flowId        String        @db.VarChar(36)
+  flow          CampaignFlow  @relation(fields: [flowId], references: [id], onDelete: Cascade)
+  audienceId    String?       @db.VarChar(36)
+  steps         Json
+  audienceRules Json?
+  snapshotAt    DateTime      @default(now())
+  createdAt     DateTime      @default(now())
+  executions    FlowExecution[]
+
+  @@index([flowId])
+}
+
+model Audience {
+  id          String    @id @default(uuid()) @db.VarChar(36)
+  name        String
+  description String?
+  rules       Json // Ex: { "statusP": 1, "sendmailP": 1 }
+  isActive    Boolean   @default(true)
+  lastSyncAt  DateTime? // Guarda quando foi a última varredura do Cron
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  flows CampaignFlow[]
+
+  @@index([isActive])
+}
+
+model Template {
+  id          String         @id @default(uuid()) @db.VarChar(36)
+  externalId  String?        @unique
+  name        String
+  type        TemplateType
+  status      TemplateStatus @default(DRAFT)
+  subject     String?
+  htmlContent String?
+  textContent String?
+  variables   Json?
+  metadata    Json?
+  version     Int            @default(1)
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  campaigns     Campaign[]
+  messageQueues MessageQueue[]
+
+  @@index([type, status])
+  @@index([status])
+}
+
+model MessageLog {
+  id           String         @id @default(uuid()) @db.VarChar(36)
+  executionId  String?        @db.VarChar(36)
+  execution    FlowExecution? @relation(fields: [executionId], references: [id], onDelete: SetNull)
+  campaignId   String         @db.VarChar(36)
+  campaign     Campaign       @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  recipient    String
+  channel      String
+  templateId   String?        @db.VarChar(36)
+  status       String
+  errorMessage String?
+  retryCount   Int            @default(0)
+  createdAt    DateTime       @default(now())
+
+  @@index([executionId])
+  @@index([campaignId])
+  @@index([status])
+  @@index([createdAt])
+}
+
+model SuppressionList {
+  id               String            @id @default(uuid()) @db.VarChar(36)
+  email            String?           @unique
+  phone            String?           @unique
+  deviceId         String?           @unique
+  type             CampaignType
+  reason           SuppressionReason
+  campaignId       String?
+  unsubscribedAt   DateTime?
+  metadata         Json?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+
+  @@index([type])
+  @@index([reason])
+  @@index([campaignId])
+}
+
+model RateLimit {
+  id           String       @id @default(uuid()) @db.VarChar(36)
+  type         CampaignType
+  channel      String?      @default("EMAIL")
+  maxPerSecond Int          @default(90)
+  maxPerMinute Int          @default(5400)
+  maxPerDay    Int          @default(50000)
+  awsRegion    String?      @default("us-east-1")
+  isSandbox    Boolean      @default(false)
+  isActive     Boolean      @default(true)
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  @@unique([type, isSandbox, awsRegion])
+  @@index([type])
+  @@index([isSandbox])
+  @@index([isActive])
+}
+
+model MessageQueue {
+  id                String      @id @default(uuid()) @db.VarChar(36)
+  channel           String      @default("EMAIL")
+  recipient         String
+  recipientEmail    String?
+  recipientPhone    String?
+  recipientDeviceId String?
+  templateId        String?
+  template          Template?   @relation(fields: [templateId], references: [id])
+  payload           Json
+  status            QueueStatus @default(PENDING)
+  priority          Int         @default(0)
+  queuedAt          DateTime?
+  processingAt      DateTime?
+  completedAt       DateTime?
+  failedAt          DateTime?
+  retryCount        Int         @default(0)
+  maxRetries        Int         @default(3)
+  nextRetryAt       DateTime?
+  errorMessage      String?
+  errorDetails      Json?
+  metadata          Json?
+  campaignId        String?
+  campaign          Campaign?   @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  sesMessageId      String?
+  snsMessageId      String?
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+
+  @@index([status])
+  @@index([channel])
+  @@index([queuedAt])
+  @@index([priority])
+  @@index([recipientEmail])
+  @@index([recipientPhone])
+  @@index([recipientDeviceId])
+}
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.VarChar(36)
+  action     String
+  entityType String
+  entityId   String?
+  userId     String?
+  metadata   Json?
+  ipAddress  String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([userId])
+  @@index([action])
+  @@index([createdAt])
+}
+
+model WebhookEvent {
+  id           String           @id @default(uuid()) @db.VarChar(36)
+  campaignId   String
+  campaign     Campaign         @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  eventType    WebhookEventType
+  payload      Json
+  processed    Boolean          @default(false)
+  processedAt  DateTime?
+  errorMessage String?
+  retryCount   Int              @default(0)
+  createdAt    DateTime         @default(now())
+
+  @@index([campaignId])
+  @@index([eventType])
+  @@index([processed])
+  @@index([createdAt])
+}
